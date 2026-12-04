@@ -15,11 +15,6 @@
 #
 # You should have received a copy of the GNU General Public License
 # along with Redmine LDAP Sync.  If not, see <http://www.gnu.org/licenses/>.
-# Scheduler explicit betöltése - a to_prepare nem fut le időben
-vendor_lib = File.expand_path('../../vendor/ldap_sync_lib', __FILE__)
-$LOAD_PATH.unshift(vendor_lib) unless $LOAD_PATH.include?(vendor_lib)
-require 'scheduler'
-
 class LdapSetting
   # Rails 7: ez a fájl az eager load során töltődik be, mielőtt az infectors/user.rb
   # definiálná a User::STANDARD_FIELDS konstanst. Ezért itt definiáljuk fallback-ként.
@@ -40,8 +35,9 @@ class LdapSetting
   FLAGS = %w( create_groups create_users active )
   COMBOS = %w( group_membership nested_groups sync_on_login dyngroups users_search_scope )
 
+  # Kept only so that previously stored schedule settings still load;
+  # scheduling itself is done via cron + rake (see README).
   SCHEDULE_FIELDS = %w( schedule_enabled schedule_frequency schedule_hour schedule_minute schedule_days schedule_next_run_at schedule_last_run_at )
-  SCHEDULE_FREQUENCIES = %w( every_15_min every_30_min hourly every_2h every_4h every_6h every_12h daily weekly )
 
   OTHERS = %w( account_locked_test user_fields_to_sync group_fields_to_sync user_ldap_attrs group_ldap_attrs fixed_group admin_group required_group group_search_filter groupname_pattern groups_base_dn dyngroups_cache_ttl )
 
@@ -258,58 +254,6 @@ class LdapSetting
     @attributes[key]
   end
 
-
-  def schedule_enabled?
-    [true, '1', 'yes'].include? @attributes[:schedule_enabled]
-  end
-
-  def schedule_frequency
-    @attributes[:schedule_frequency] || 'daily'
-  end
-
-  def schedule_hour
-    (@attributes[:schedule_hour] || 2).to_i
-  end
-
-  def schedule_minute
-    (@attributes[:schedule_minute] || 0).to_i
-  end
-
-  def schedule_days
-    days = @attributes[:schedule_days] || []
-    days.is_a?(Array) ? days.map(&:to_i) : []
-  end
-
-  def schedule_next_run_at
-    @attributes[:schedule_next_run_at]
-  end
-
-  def schedule_last_run_at
-    @attributes[:schedule_last_run_at]
-  end
-
-  def update_schedule_timestamps!(last_run, next_run)
-    @attributes[:schedule_last_run_at] = last_run.iso8601
-    @attributes[:schedule_next_run_at] = next_run&.iso8601
-    self.settings = delete_unsafe_attributes(@attributes, User.current)
-  end
-
-  def save_schedule(params)
-    @attributes[:schedule_enabled]   = params[:schedule_enabled] == '1'
-    @attributes[:schedule_frequency] = params[:schedule_frequency]
-    @attributes[:schedule_hour]      = params[:schedule_hour].to_i
-    @attributes[:schedule_minute]    = params[:schedule_minute].to_i
-    @attributes[:schedule_days]      = (params[:schedule_days] || {}).select { |_, v| v == '1' }.keys.map(&:to_i)
-    # Mindig újraszámítjuk a next_run_at-et az ÚJ beállítások alapján
-    # (frequency váltáskor is frissül)
-    if @attributes[:schedule_enabled]
-      next_run = LdapSync::Scheduler.next_run_for(self)
-      @attributes[:schedule_next_run_at] = next_run&.iso8601
-    else
-      @attributes[:schedule_next_run_at] = nil
-    end
-    self.settings = delete_unsafe_attributes(@attributes, User.current)
-  end
 
   # LdapSettings are always persisted because its authsource exists
   # (see ActiveModel::Lint::Tests::test_persisted?)

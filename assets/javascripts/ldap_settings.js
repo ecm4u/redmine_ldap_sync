@@ -122,115 +122,81 @@
   });
 
 
-  // ── Schedule tab logika - event delegation (Turbo kompatibilis) ──
-
-
-  function updateMinuteSelector(freq) {
-    var $sel = $('#schedule_minute');
-    if (!$sel.length) return;
-    var current = $sel.val();
-
-    if (freq === 'hourly' || freq === 'daily') {
-      // 0-59
-      $sel.empty();
-      for (var i = 0; i < 60; i++) {
-        var label = (i < 10 ? '0' : '') + i;
-        $sel.append($('<option>', {value: i, text: label}));
-      }
-    }
-    // Próbáljuk visszaállítani az előző értéket
-    if ($sel.find('option[value="' + current + '"]').length) {
-      $sel.val(current);
-    }
+  // Dry run / Run now: the server starts the sync in a separate process
+  // (LdapSync::SyncRunner); we poll its state and output until it finishes.
+  function ldapSyncSetState($box, state, text) {
+    $('#ldap-sync-state').text(text || $box.data('msg-' + state) || state);
   }
 
-  function updateScheduleUI() {
-    var $freq = $('#schedule_frequency');
-    if (!$freq.length) return;
-    var freq = $freq.val();
-
-    // 15 és 30 percnél nincs időpont beállítás
-    if (freq === 'every_15_min' || freq === 'every_30_min') {
-      $('#schedule-time-options').hide();
-    } else {
-      $('#schedule-time-options').show();
-    }
-
-    // Óránként: csak percválasztó, az óraválasztót elrejtjük
-    if (freq === 'hourly') {
-      $('#schedule-hour-select').hide();
-      $('#schedule-hour-colon').hide();
-    } else {
-      $('#schedule-hour-select').show();
-      $('#schedule-hour-colon').show();
-    }
-
-    // Napválasztó soha nem kell (weekly kivéve)
-    $('#schedule-days-row').hide();
-
-    var hints = {
-      'every_15_min': 'Runs every 15 minutes',
-      'every_30_min': 'Runs every 30 minutes',
-      'hourly':       'Runs every hour at the selected minute',
-      'daily':        'Runs once a day at the selected time'
-    };
-    $('#schedule-time-hint').text(hints[freq] || '');
-    updateMinuteSelector(freq);
+  function ldapSyncDone() {
+    $('.ldap-sync-btn').prop('disabled', false);
   }
 
-  // Event delegation - Turbo-barát
-  $(document).off('change.schedule_enabled').on('change.schedule_enabled', '#schedule_enabled', function() {
-    if ($(this).is(':checked')) {
-      $('#schedule-options').slideDown(200);
-    } else {
-      $('#schedule-options').slideUp(200);
-    }
-  });
+  function ldapSyncError($box, r) {
+    return r.json().catch(function() { return {}; }).then(function(body) {
+      ldapSyncSetState($box, 'failed', body.error || ('HTTP ' + r.status));
+      ldapSyncDone();
+    });
+  }
 
-  $(document).off('change.schedule_freq').on('change.schedule_freq', '#schedule_frequency', function() {
-    updateScheduleUI();
-  });
+  function ldapSyncPoll($box, id) {
+    var url = $box.data('status-url') + '?run_id=' + encodeURIComponent(id);
+    fetch(url, { headers: { 'Accept': 'application/json' }, cache: 'no-store' })
+      .then(function(r) {
+        if (!r.ok) { return ldapSyncError($box, r); }
+        return r.json().then(function(st) {
+          var $out = $('#ldap-sync-output');
+          $out.text(st.output);
+          $out.scrollTop($out[0].scrollHeight);
+          ldapSyncSetState($box, st.state);
+          if (st.state === 'running') {
+            setTimeout(function() { ldapSyncPoll($box, id); }, 2000);
+          } else {
+            ldapSyncDone();
+          }
+        });
+      })
+      .catch(function(err) {
+        ldapSyncSetState($box, 'failed', 'Error: ' + err.message);
+        ldapSyncDone();
+      });
+  }
 
-  // Kezdeti állapot beállítása ha a Schedule tab aktív
-  updateScheduleUI();
-
-  // Run now gomb
-  $(document).off('click.runnow').on('click.runnow', '#run-now-btn', function(e) {
+  $(document).off('click.ldapsync').on('click.ldapsync', '.ldap-sync-btn', function(e) {
     e.preventDefault();
-    var $btn = $(this);
-    var url  = $btn.data('url');
-    var csrfToken = document.querySelector('meta[name="csrf-token"]').getAttribute('content');
+    var $box = $('#ldap-sync-box');
+    var dryRun = String($(this).data('dry-run')) === '1';
+    if (!dryRun && !window.confirm($box.data('confirm'))) { return; }
 
-    $('#run-now-output').text('');
-    $('#run-now-result').show();
-    $('#run-now-output').text('⏳ Starting sync...');
-    $('#run-now-spinner').show();
-    $btn.prop('disabled', true);
+    $('.ldap-sync-btn').prop('disabled', true);
+    $('#ldap-sync-output').text('').show();
+    ldapSyncSetState($box, 'starting');
 
-    fetch(url, {
+    fetch($box.data('run-url'), {
       method: 'POST',
       headers: {
-        'X-CSRF-Token': csrfToken,
-        'Accept': 'text/plain',
-        'X-Requested-With': 'XMLHttpRequest'
-      }
+        'X-CSRF-Token': $('meta[name="csrf-token"]').attr('content'),
+        'Accept': 'application/json',
+        'Content-Type': 'application/x-www-form-urlencoded'
+      },
+      body: 'dry_run=' + (dryRun ? '1' : '0')
     })
-    .then(function(r) { return r.text(); })
-    .then(function(data) {
-      $('#run-now-output').text(data);
+    .then(function(r) {
+      if (!r.ok) { return ldapSyncError($box, r); }
+      return r.json().then(function(body) { ldapSyncPoll($box, body.id); });
     })
     .catch(function(err) {
-      $('#run-now-output').text('Error: ' + err.message);
-    })
-    .finally(function() {
-      $('#run-now-spinner').hide();
-      $btn.prop('disabled', false);
+      ldapSyncSetState($box, 'failed', 'Error: ' + err.message);
+      ldapSyncDone();
     });
   });
 
 
   // Tab váltás logika - Schedule tabnál elrejtjük a fő form Save gombját
-  $(document).off('click.tabswitch').on('click.tabswitch', '.tabs a', function() {
+  // Scoped to the LDAP settings page: an unscoped '.tabs a' handler returning
+  // false breaks all link-based tabs (e.g. repository View/History/Annotate)
+  // if this script is ever loaded on other pages again.
+  $(document).off('click.tabswitch').on('click.tabswitch', 'body.controller-ldap_settings .tabs a', function() {
     var tabName = $(this).attr('id').replace('tab-', '');
     // Tab tartalmak váltása
     $('.tab-content').hide();
@@ -240,10 +206,6 @@
       $('#main-form-submit').hide();
     } else {
       $('#main-form-submit').show();
-    }
-    // Schedule UI frissítés ha Schedule tabra váltunk
-    if (tabName === 'Schedule') {
-      updateScheduleUI();
     }
     // Tab kiválasztás jelölése
     $('.tabs a').removeClass('selected');

@@ -29,5 +29,4 @@ end
 Rails.application.config.after_initialize do
   require 'core_ext'
   require 'infectors'
-  require 'scheduler'
 end

@@ -59,31 +59,6 @@ module LdapSettingsHelper
     ]
   end
 
-  def options_for_schedule_frequency
-    [
-      [l(:option_schedule_every_15_min), 'every_15_min'],
-      [l(:option_schedule_every_30_min), 'every_30_min'],
-      [l(:option_schedule_hourly),       'hourly'],
-      [l(:option_schedule_daily),        'daily']
-    ]
-  end
-
-  def options_for_schedule_hour
-    (0..23).map { |h| [format('%02d', h), h] }
-  end
-
-  def options_for_schedule_minute
-    (0..59).map { |m| [format('%02d', m), m] }
-  end
-
-  def options_for_schedule_minute_full
-    (0..59).map { |m| [format('%02d', m), m] }
-  end
-
-  def schedule_day_name(num)
-    %w(Mon Tue Wed Thu Fri Sat Sun)[num - 1]
-  end
-
   def group_fields
     has_group_ldap_attrs = @ldap_setting.has_group_ldap_attrs?
 

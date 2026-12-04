@@ -1,10 +1,12 @@
 # encoding: utf-8
+require 'sync_runner'
+
 class LdapSettingsController < ApplicationController
   layout 'admin'
   menu_item :ldap_sync
 
   before_action :require_admin
-  before_action :find_ldap_setting, :only => [:show, :edit, :update, :test, :enable, :disable, :update_schedule, :run_now]
+  before_action :find_ldap_setting, :only => [:show, :edit, :update, :test, :enable, :disable, :run_now, :run_status]
   before_action :update_ldap_setting_from_params, :only => [:edit, :update, :test]
 
   if respond_to? :skip_before_action
@@ -80,52 +82,30 @@ class LdapSettingsController < ApplicationController
     end
   end
 
-  def update_schedule
-    @ldap_setting.save_schedule(params[:schedule] || {})
-    flash[:notice] = l(:text_schedule_successfully_updated)
-    redirect_to edit_ldap_setting_path(@ldap_setting, :tab => 'Schedule')
+  # Starts the sync (or a dry run) of all LDAP servers in a separate process;
+  # see LdapSync::SyncRunner. Returns the run id for run_status.
+  def run_now
+    if LdapSync::SyncRunner.running?
+      render :json => { :error => l(:text_ldap_sync_already_running) }, :status => :conflict
+    else
+      id = LdapSync::SyncRunner.start(:dry_run => params[:dry_run] == '1')
+      render :json => { :id => id }
+    end
+  rescue => e
+    Rails.logger.error "LdapSync run_now failed: #{e.message}\n#{e.backtrace.first(5).join("\n")}"
+    render :json => { :error => e.message }, :status => :internal_server_error
   end
 
-  def run_now
-    result = []
-    begin
-      # Infectorok betöltése ha még nem törtét meg
-      vendor_lib = File.expand_path('../../vendor/ldap_sync_lib', __FILE__)
-      $LOAD_PATH.unshift(vendor_lib) unless $LOAD_PATH.include?(vendor_lib)
-      require 'core_ext'
-      require 'infectors'
-
-      source = @ldap_setting.auth_source_ldap
-
-      # running_rake! csak akkor hívható ha az infector be van töltve
-      AuthSourceLdap.running_rake! if AuthSourceLdap.respond_to?(:running_rake!)
-
-      result << "▶ Starting manual sync for '#{source.name}'..."
-      result << ""
-
-      result << "── Groups ──"
-      source.sync_groups
-      result << "✓ Groups synchronized"
-      result << ""
-
-      result << "── Users ──"
-      source.sync_users
-      result << "✓ Users synchronized"
-      result << ""
-      result << "✓ Sync completed successfully."
-
-      # Frissítjük a last_run_at értéket
-      next_run = LdapSync::Scheduler.next_run_for(@ldap_setting)
-      @ldap_setting.update_schedule_timestamps!(Time.current, next_run)
-    rescue => e
-      result << "✗ Error: #{e.message}"
-      Rails.logger.error "LdapSync manual run error: #{e.message}\n#{e.backtrace.first(5).join("\n")}"
+  # State and output of a run started by run_now
+  def run_status
+    status = LdapSync::SyncRunner.status(params[:run_id])
+    if status
+      render :json => status
+    else
+      render :json => { :error => 'run not found' }, :status => :not_found
     end
-
-    @result = result.join("\n")
-    respond_to do |format|
-      format.text
-    end
+  rescue ArgumentError
+    render :json => { :error => 'invalid run id' }, :status => :bad_request
   end
 
   private

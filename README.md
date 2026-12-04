@@ -32,8 +32,7 @@ A Redmine plugin that synchronizes users and groups automatically from LDAP/Acti
 | 🔄 **Rails 7.2 compatible** | Zeitwerk autoloader, Turbo, updated JavaScript |
 | 🏗️ **Redmine 6.x compatible** | Tabler Icons UI, modern asset pipeline |
 | 💎 **Ruby 3.x compatible** | Removed SortedSet, fixed keyword arguments |
-| ⏰ **Built-in scheduler** | No host cron job needed — configure sync interval in the UI |
-| ▶️ **Manual sync button** | Run an immediate sync from the admin UI |
+| ▶️ **Manual sync / dry run buttons** | Run a sync or a dry run from the admin UI (in a separate process) |
 | 🧪 **Improved Test tab** | Friendly output with LDAP connection status |
 | 🔍 **Flexible user search** | Search by `john.doe` or `john.doe@company.com` |
 
@@ -136,27 +135,48 @@ Go to **Administration → LDAP Synchronization** and click your LDAP server.
 | Remove groups | Remove groups that are no longer present in LDAP |
 ---
 
-## Scheduler
+## Scheduled Sync (cron)
 
-The plugin includes a **built-in scheduler** — no host cron job required.
+Periodic synchronization runs the rake task from cron (or a systemd timer) on
+the Redmine host. It is **not** triggered by web requests: running the sync
+inside the web server slowed down page loads and could start duplicate runs
+across Puma workers.
 
-Go to **Administration → LDAP Synchronization → Schedule tab**:
+Example crontab entry for the Redmine user (every 30 minutes):
 
-| Frequency | Description |
-|-----------|-------------|
-| Every 15 minutes | Runs every 15 min |
-| Every 30 minutes | Runs every 30 min |
-| Every hour | Runs hourly at the configured minute (0–59) |
-| Once a day | Runs daily at the configured hour:minute |
+```cron
+*/30 * * * * cd /path/to/redmine && RAILS_ENV=production bundle exec rake redmine:plugins:ldap_sync:sync_all LOG_LEVEL=error
+```
 
-> **Note:** The scheduler triggers on incoming HTTP requests.
-> It uses a database timestamp to prevent duplicate runs with multiple Puma workers.
+Docker example (run on the host):
+
+```cron
+*/30 * * * * docker compose -f /path/to/docker-compose.yml exec -T redmine bundle exec rake redmine:plugins:ldap_sync:sync_all RAILS_ENV=production LOG_LEVEL=error
+```
+
+`LOG_LEVEL` can be `debug`, `error`, `change` or `silent`; set `DRY_RUN=1` to
+see what would change without saving anything.
 
 ---
 
-## Manual Sync
+## Manual Sync and Dry Run
 
-**From the UI:** Administration → LDAP Synchronization → Schedule tab → **Run now**
+**From the UI:** Administration → LDAP Synchronization → Schedule tab
+
+- **Dry run (no changes)** shows what a sync would create, change or lock, without saving anything
+- **Run now** runs a real sync (after a confirmation)
+
+Both buttons sync **all** LDAP servers with the **saved** settings (save your
+changes first). They start the `sync_all` rake task as a separate process on
+the server and show its output while it runs; the sync never runs inside the
+web server process. Output of the last 10 runs is kept in `tmp/ldap_sync/`,
+and a run is terminated after one hour.
+
+Only one sync runs at a time: the rake task holds `tmp/ldap_sync/sync.lock`,
+so a button click, a cron run or a manual rake call aborts with
+"Another LDAP sync is already running" while another one is in progress.
+
+To check settings *before* saving, use the **Test tab** (see below).
 
 **From the command line:**
 
@@ -204,10 +224,9 @@ Group "redmine_users":
 - Ensure `sn` (surname) and `givenName` are not empty in AD
 - Verify the user is a member of the required group
 
-**Scheduler not running**
+**Scheduled sync not running**
 - Check the plugin is **Enabled** on the LDAP Servers list
-- Verify **Enable automatic synchronization** is checked in the Schedule tab
-- The scheduler triggers on page loads — Redmine must be receiving HTTP requests
+- Check the cron job: run the command manually as the cron user and check its output / the cron log
 
 **Plugin not loading**
 - Run migrations: `bundle exec rake redmine:plugins:migrate RAILS_ENV=production`
@@ -216,6 +235,14 @@ Group "redmine_users":
 ---
 
 ## Changelog
+
+### Unreleased (local changes)
+
+- Removed the request-triggered scheduler (`view_layouts_base_body_bottom` hook, `scheduler.rb`, Schedule form); schedule the `sync_all` rake task via cron instead
+- Schedule tab: new **Dry run** button; **Run now** and **Dry run** start the rake task in a separate process and poll its output (`LdapSync::SyncRunner`), so the sync no longer sets `running_rake` in the web process. Both now sync all LDAP servers
+- Rake tasks hold a lock file (`tmp/ldap_sync/sync.lock`) so only one sync runs at a time
+- Fixed: `DRY_RUN=1` failed because the dry-run modules were never loaded; `sync_all` no longer initializes twice
+- `ldap_settings.js` is no longer loaded on every page, and its tab handler is scoped to the LDAP settings page. Before, it cancelled clicks on all link-based tabs in Redmine (e.g. repository View/History/Annotate)
 
 ### v3.0.1 (2026-10-05)
 

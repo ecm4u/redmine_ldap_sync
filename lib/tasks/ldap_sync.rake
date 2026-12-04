@@ -35,9 +35,23 @@ namespace :redmine do
         $LOAD_PATH.unshift(vendor_lib) unless $LOAD_PATH.include?(vendor_lib)
         require 'core_ext'
         require 'infectors'
+        require 'sync_runner'
       end
 
       def init_task
+        # sync_all runs sync_groups and sync_users in the same process;
+        # initialize (lock, dry-run patches) only once
+        return if @ldap_sync_initialized
+        @ldap_sync_initialized = true
+
+        # flush output immediately (the admin UI shows the log while it runs)
+        $stdout.sync = true
+
+        # only one sync at a time: cron, manual rake calls and the admin buttons
+        unless LdapSync::SyncRunner.acquire_lock!
+          abort "Another LDAP sync is already running (lock: #{LdapSync::SyncRunner.lock_path}), aborting."
+        end
+
         AuthSourceLdap.running_rake!
 
         if defined?(ActiveRecord::Base)
@@ -51,6 +65,10 @@ namespace :redmine do
 
         unless ENV['DRY_RUN'].nil?
           trace "\n!!! Dry-run execution !!!\n"
+          # the DryRun modules were never loaded, which made DRY_RUN fail
+          LdapSync.const_set(:DryRun, Module.new) unless LdapSync.const_defined?(:DryRun, false)
+          require 'dry_run/user'
+          require 'dry_run/group'
           User.send :include, LdapSync::DryRun::User
           Group.send :include, LdapSync::DryRun::Group
         end

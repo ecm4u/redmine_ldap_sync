@@ -2,15 +2,13 @@
 module LdapSync
   class Hooks < Redmine::Hook::ViewListener
 
+    # Only the stylesheet is needed globally (admin menu icon).
+    # ldap_settings.js is included by the ldap_settings views themselves.
+    #
+    # Scheduled synchronization is no longer triggered from page renders;
+    # run `rake redmine:plugins:ldap_sync:sync_all` from cron instead.
     def view_layouts_base_html_head(context = {})
-      stylesheet_link_tag('ldap_sync.css', :plugin => 'redmine_ldap_sync') +
-      javascript_include_tag('ldap_settings.js', :plugin => 'redmine_ldap_sync')
-    end
-
-    # Admin oldalon ellenőrizzük az ütemezett szinkronizációt
-    def view_layouts_base_body_bottom(context = {})
-      LdapSync::Scheduler.check_and_run_all rescue nil
-      ''
+      stylesheet_link_tag('ldap_sync.css', :plugin => 'redmine_ldap_sync')
     end
 
   end
